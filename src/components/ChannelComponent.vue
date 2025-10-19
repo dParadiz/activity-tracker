@@ -61,25 +61,8 @@
 
                   <div
                       v-if="(connection.status === ConnectionStatus.new || connection.status === ConnectionStatus.connecting) "
-                      class="text-center">
-                    <div class="d-flex align-items-center">
-                      
-                    <span id="signalData" :ref="`offerSignal_${connection.id}`"
-                          class="w-100 text-break text-truncate"
-                          v-once
-                          @vue:mounted="createOffer(connection, $refs[`offerSignal_${connection.id}`][0])"></span>
-                      <button class="btn btn-sm btn-secondary ms-2"
-                              @click="copyToClipboard($refs[`offerSignal_${connection.id}`][0])">
-                        Copy
-                      </button>
-                    </div>
-                    <p class="mt-2">Share this data with pear to generate answer to establishing the connection</p>
-
-                    <div v-if="connection.status === ConnectionStatus.connecting" class="mt-3">
-                      <input type="text" class="form-control mb-2" :ref="`answerInput_${connection.id}`"
-                             placeholder="Paste answer data here"
-                             @change="acceptAnswer(connection, $refs[`answerInput_${connection.id}`][0].value)">
-                    </div>
+                      class="text-center">                   
+                    <p class="mt-2">Oppen for connection</p>
                   </div>
                 </div>
               </li>
@@ -104,12 +87,14 @@
 
 <script setup lang="ts">
 
+import { watch } from "vue";
 import {ref} from 'vue';
 import {defineStore} from 'pinia';
 import {Channel} from "@/services/Channel";
 import {ActivityGroup} from "@/services/ActivityGroup";
 import {Connection} from "@/services/Connection";
 import {ConnectionStatus} from "@/services/ConnectionStatus.ts";
+import { SignalingClient } from "@/services/SignallingClient.ts";
 
 const props = defineProps<{
   peerName: string
@@ -118,6 +103,21 @@ const props = defineProps<{
 
 const connectionOffer = ref('');
 const currentChannel = ref<Channel | null>(null);
+
+const signaling = new SignalingClient("wss://pebsg4v5yk.execute-api.eu-central-1.amazonaws.com/production");
+
+watch(
+  () => props.peerName,
+  (newName) => {
+    if (newName && newName.trim() !== "" && newName.length > 3)  {
+      if (!signaling.isConnected()) {
+        signaling.connect(newName);      
+      }
+    }
+  },
+  { immediate: true } // run once if peerName is already defined
+);
+
 
 const channelStore = defineStore('channel', {
   state: () => ({
@@ -158,6 +158,41 @@ defineExpose({
   setChannel
 })
 
+signaling.onMessage(async (msg) => {
+  if (msg.type === "offer") {
+    console.log("Received offer:", msg);
+
+    const connection = new Connection(props.peerName);
+    await connection.setOffer(msg.offer);
+    const answer = await connection.createAnswer();
+
+    signaling.send({
+      type: "answer",
+      target: msg.from,
+      from: props.peerName,
+      answer,
+    });
+
+    await store.saveConnection(connection);
+  }
+
+  if (msg.type === "answer") {
+    const connection = store.connections[msg.from];
+    if (connection) {
+      await connection.acceptAnswer(msg.answer);
+    }
+  }
+
+  if (msg.type === "candidate") {
+    const connection = store.connections[msg.from];
+    if (connection) {
+      await connection.addIceCandidate(msg.candidate);
+    }
+  }
+});
+
+
+
 async function startNewConnection() {
   console.log('Starting new connection as ' + props.peerName);
   const connection = new Connection(props.peerName);
@@ -166,35 +201,28 @@ async function startNewConnection() {
     await store.saveConnection(connection);
   };
 
+  const offerSignal = await connection.createOfferSignal();
+  
+  signaling.send({
+    action: "sendMesasge",
+    type: "offer",
+    offer: offerSignal,
+  });
+
   await store.saveConnection(connection);
 }
 
-const createOffer = async (connection: Connection, signalOutputElement: HTMLElement) => {
-  const offerSignal = await connection.createOfferSignal();
-  await store.saveConnection(connection);
-
-  setTimeout(() => {
-    if (signalOutputElement) {
-      signalOutputElement.innerHTML = btoa(JSON.stringify(
-          {
-            offerSignal: offerSignal.toString(),
-            group: store.activityGroup,
-          }
-      ));
-    }
-  }, 100);
-};
 
 const generateAnswer = async (connection: Connection, signalDataElement: HTMLElement) => {
   const answer = await connection.createAnswer();
   await store.saveConnection(connection);
 
 
-  setTimeout(() => {
-    if (signalDataElement) {
-      signalDataElement.innerHTML = answer.toString();
-    }
-  }, 100);
+  signaling.send({
+    type: "answer",
+    answer,
+    from: props.peerName,
+  });
 };
 
 const copyToClipboard = async (element: HTMLElement) => {

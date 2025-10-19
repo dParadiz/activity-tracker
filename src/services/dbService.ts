@@ -6,9 +6,15 @@ const DB_NAME = 'activity-tracker';
 const DB_VERSION = 1;
 const TRACKING_HISTORY_STORE = 'history';
 const CONFIG_STORE = 'config';
+const USER_STORE  = 'user';
 
 interface TrackingEntry {
     timestamp: number;
+    name: string;
+    [key: string]: any;
+}
+
+interface UserEntry {
     name: string;
     [key: string]: any;
 }
@@ -26,6 +32,10 @@ interface ActivityTrackerDB extends DBSchema {
     [CONFIG_STORE]: {
         key: string;
         value: ActivityGroup;
+    };
+     [USER_STORE]: {
+        key: string;
+        value: UserEntry;
     };
 }
 
@@ -100,4 +110,24 @@ export const loadActivityGroups = async (): Promise<ActivityGroup[]> => {
 export const deleteActivityGroup = async (name: string): Promise<void> => {
     const db = await getDatabase();
     return await db.delete(CONFIG_STORE, name);
+};
+
+export const saveUserEntry = async (entry: UserEntry): Promise<void> => {
+    const db = await getDatabase();
+    try {
+        await db.put(USER_STORE, entry);
+    } catch {
+        await db.add(USER_STORE, entry);
+    }
+};
+
+export const loadUser = async (): Promise<UserEntry|undefined> => {
+    const db = await getDatabase();
+    const userData = await db.getAll(USER_STORE);
+
+    if (userData.length === 0) {
+        return undefined;
+    }
+    return new {name: userData[0].name};
+
 };
